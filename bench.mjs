@@ -1,13 +1,13 @@
 // Timing harness: solve.js against baseline-ref on the practice cases and a stress set (large, large
 // CRLF, repetitive, disjoint, tie-heavy). CPU time per run (process.cpuUsage), median over rounds;
 // every run's answer must equal the baseline's. Usage: node bench.mjs [rounds]
-// The practice set is read from MAKEFUN_KIT (default: the kit beside this repository).
+// Self-contained: the stress set is generated here, so the harness runs with nothing
+// but this repository. A kit path may be given with MAKEFUN_KIT to add its practice set.
 
 import { readFileSync } from 'node:fs';
 import { run as mine } from './solve.js';
 import { run as base } from './baseline-ref/solve.js';
 
-const KIT = process.env.MAKEFUN_KIT ?? new URL('../diff-speed-01-run-20261126-kit', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
 const rounds = Number(process.argv.find((a) => /^\d+$/.test(a)) ?? 20);
 
 // ---------------------------------------------------------------- the stress set (the same lines every run)
@@ -113,7 +113,9 @@ const stress = [
 ];
 const pathological = [{ id: 'pathological-disjoint', input: disjointPair(20000) }];
 
-const practice = JSON.parse(readFileSync(`${KIT}/practice/input/cases.json`, 'utf8')).map((c) => ({ id: c.id, input: c.input }));
+const practice = process.env.MAKEFUN_KIT
+  ? JSON.parse(readFileSync(`${process.env.MAKEFUN_KIT}/practice/input/cases.json`, 'utf8')).map((c) => ({ id: c.id, input: c.input }))
+  : [];
 
 /** One run's wall-clock ms (this machine's CPU clock is quantized too coarsely for one case). */
 function cpuMs(fn, input) {
@@ -174,10 +176,13 @@ for (const c of all) {
 }
 console.log(`${'total'.padEnd(22)} ${''.padStart(7)} ${ms(mineTotal).padStart(12)} ${ms(baseTotal).padStart(13)} ${(baseTotal / mineTotal).toFixed(2).padStart(8)}x`);
 
-// The pathological class: solve.js alone when the baseline's quadratic search cannot finish.
+// The pathological class: a disjoint 40k-line pair, where the baseline's quadratic search is slow.
 for (const c of pathological) {
   mine(c.input);
   const times = [];
   for (let r = 0; r < rounds; r++) times.push(cpuMs(mine, c.input)[0]);
-  console.log(`${c.id.padEnd(22)} ${String(lineCount(c.input.old)).padStart(7)} ${ms(median(times)).padStart(12)}  baseline not run: its search is O(D^2) with D = 40000 here`);
+  const t0 = Date.now();
+  base(c.input);
+  const baseOne = Date.now() - t0;
+  console.log(`${c.id.padEnd(22)} ${String(lineCount(c.input.old)).padStart(7)} ${ms(median(times)).padStart(12)} ${String(baseOne + "ms").padStart(13)} ${(baseOne / Math.max(0.1, median(times))).toFixed(1).padStart(8)}x  (one baseline run)`);
 }
