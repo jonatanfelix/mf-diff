@@ -16,15 +16,20 @@ const MIN_ROWS = 1024;
 /** The search's rows, one flat buffer shared by every case and grown as a case needs it. */
 let flat = new Int32Array(0);
 /** offs[d] is where row d starts: offs[d] = d * (d + 1) / 2 (row d has d + 1 entries). */
-let offs = new Int32Array(0);
+let offs = new Float64Array(0);
 
 /** Make the flat buffer hold rows 0..rows, keeping what it already holds. */
 function reserveRows(rows) {
   const current = offs.length - 2;
   if (offs.length > 0 && rows <= current) return;
   const cap = Math.max(rows, MIN_ROWS);
-  const next = new Int32Array(cap + 2);
+  const next = new Float64Array(cap + 2);
   for (let d = 1; d <= cap + 1; d++) next[d] = next[d - 1] + d;
+  // The search is quadratic in memory: refuse an edit distance whose table cannot be
+  // addressed in 31 bits instead of wrapping an index and answering wrong.
+  if (next[cap + 1] > 2147483647) {
+    throw new Error("makefun-diff: edit distance too large for the quadratic search (" + rows + " rows)");
+  }
   const data = new Int32Array(next[cap + 1]);
   data.set(flat.subarray(0, Math.min(flat.length, data.length)));
   flat = data;
