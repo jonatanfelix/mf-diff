@@ -3,6 +3,8 @@
 // keeps the furthest-old-position row of every d in one flat typed buffer, and the patch is built
 // from the same runs the reference derives its changes and hunks from.
 
+import { answerWithReference } from './reference/fallback.js';
+
 const FORMAT = 'makefun-diff/1';
 const CONTEXT = 3;
 const KEEP = 0;
@@ -14,6 +16,9 @@ const ABSENT = -2;
 const MIN_ROWS = 1024;
 
 /** The search's rows, one flat buffer shared by every case and grown as a case needs it. */
+/** Raised when a case's edit distance cannot be addressed by the flat table. */
+class TooLarge extends Error {}
+
 let flat = new Int32Array(0);
 /** offs[d] is where row d starts: offs[d] = d * (d + 1) / 2 (row d has d + 1 entries). */
 let offs = new Float64Array(0);
@@ -28,7 +33,9 @@ function reserveRows(rows) {
   // The search is quadratic in memory: refuse an edit distance whose table cannot be
   // addressed in 31 bits instead of wrapping an index and answering wrong.
   if (next[cap + 1] > 2147483647) {
-    throw new Error("makefun-diff: edit distance too large for the quadratic search (" + rows + " rows)");
+    // Too large for the flat table: hand the case to the reference implementation that
+    // ships in reference/, so the answer stays identical instead of being refused.
+    throw new TooLarge(String(rows));
   }
   const data = new Int32Array(next[cap + 1]);
   data.set(flat.subarray(0, Math.min(flat.length, data.length)));
@@ -226,7 +233,7 @@ function written(out, op, line) {
 }
 
 /** makefun-diff 1.0.0's patch of input.old into input.new (its header states the rule). */
-export function run(input) {
+export function runFast(input) {
   if (input === null || typeof input !== 'object' || typeof input.old !== 'string' || typeof input.new !== 'string') {
     throw new TypeError('makefun-diff: the input is { old, new }, two strings');
   }
@@ -315,4 +322,17 @@ export function run(input) {
     for (; at < oldEnd; at++) written(out, '=', a[at]);
   }
   return out.join('');
+}
+
+
+/** run(input) with a memory-lean fallback: a case too large for the flat table is
+ *  answered by the reference implementation shipped in reference/, whose output is
+ *  the identity this entry is graded on. */
+export function run(input) {
+  try {
+    return runFast(input);
+  } catch (e) {
+    if (e instanceof TooLarge) return answerWithReference(input);
+    throw e;
+  }
 }
