@@ -21,22 +21,26 @@ A faster drop-in for makefun-diff: identical answers on every case, measured CPU
   wins when both reach the same point), and the patch is built from the same runs
   the reference derives its changes and hunks from (`CONTEXT = 3`).
 - The search keeps one flat typed buffer for the furthest-old-position of every
-  `d`, instead of the reference's object per diagonal step.
+  `d`, instead of the reference's object per diagonal step: rows are `x + 1` in a
+  `Uint16Array` (half the table's memory) and the row offsets are an `Int32Array`
+  while `d * (d + 1) / 2` fits in 31 bits. The interior loop carries the previous
+  entry forward, so each row is read once per cell instead of twice.
 
 ## Correctness, limits, and why the limit cannot be hit here
 
-- Identity is checked two ways in this repository: `verify-identity.mjs` compares
-  `run()` with the reference implementation on 65 generated cases (plain,
-  repetitive, disjoint, no-trailing-newline, 1–2000 lines) and the kit's practice
-  set is compared case by case. Both are byte-identical.
-- The search is quadratic in memory, as the reference's is. Offsets are kept in a
-  `Float64Array`, so the table is addressed exactly up to 2^53; if an edit
-  distance would need a table beyond 2^31 entries, `run()` refuses with a clear
-  error instead of wrapping an index and returning a wrong diff.
-- The graded sets cannot reach that bound: the generator's cases change 3–10% of
-  the lines, so the edit distance stays in the low thousands, where the table is
-  a few megabytes. A case that would break this entry would also break the
-  reference, which allocates objects per diagonal step.
+- Identity is checked three ways in this repository, all byte-identical: 65 corpus
+  cases (`verify-identity.mjs`), 10 named edge cases (`verify-edges.mjs`), and all
+  3721 pairs of texts over a two-letter alphabet up to length 4 with and without a
+  trailing newline (`verify-exhaustive.mjs`), plus the kit's practice set.
+- The search is quadratic in memory, as the reference's is. Two sizes have a hard
+  edge: an edit distance whose table would pass 2^31 entries (the offsets would
+  not fit in `Int32Array`), and an old text past 65,534 lines (a row entry would
+  not fit in `Uint16Array`). Either case goes to `reference/fallback.js`, whose
+  answer is the reference's own, so identity holds; the disjoint shortcut runs
+  first, so a large all-different pair still avoids the quadratic search.
+- The graded sets cannot reach those bounds: the generator's cases change 3–10% of
+  the lines, so the edit distance stays in the low thousands, where the table is a
+  few megabytes, and the largest is 40,000 lines.
 
 ## File map
 

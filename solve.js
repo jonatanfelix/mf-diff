@@ -1,7 +1,8 @@
 // makefun-diff 1.0.0's patch, rewritten for speed: same lines, same Myers search, same tie-break
 // (the deletion wins a tie), same string out. Lines are interned to ints once per case, the search
-// keeps the furthest-old-position row of every d in one flat typed buffer, and the patch is built
-// from the same runs the reference derives its changes and hunks from.
+// keeps the furthest-old-position row of every d in one flat 16-bit typed buffer (x + 1, so a row
+// entry halves the table's memory), and the patch is built from the same runs the reference derives
+// its changes and hunks from.
 
 import { answerWithReference } from './reference/fallback.js';
 
@@ -11,33 +12,35 @@ const KEEP = 0;
 const DELETE = 1;
 const INSERT = 2;
 /** A diagonal no path reached this d. */
-const ABSENT = -2;
+const ABSENT = 65535;
 /** How many rows of the search the flat buffer starts with. */
 const MIN_ROWS = 1024;
 
-/** The search's rows, one flat buffer shared by every case and grown as a case needs it. */
-/** Raised when a case's edit distance cannot be addressed by the flat table. */
+/** Raised when a case is too large for the flat table. */
 class TooLarge extends Error {}
 
-let flat = new Int32Array(0);
+/** The search's rows, one flat buffer shared by every case and grown as a case needs it. */
+let flat = new Uint16Array(0);
 /** offs[d] is where row d starts: offs[d] = d * (d + 1) / 2 (row d has d + 1 entries). */
-let offs = new Float64Array(0);
+let offs = new Int32Array(0);
+/** The largest row whose offset and the buffer it addresses both fit in 31 bits. */
+const MAX_ROWS = 65534;
+/** The largest old text whose row entries fit in a Uint16Array (x + 1). */
+const MAX_LINES = 65534;
 
 /** Make the flat buffer hold rows 0..rows, keeping what it already holds. */
 function reserveRows(rows) {
   const current = offs.length - 2;
   if (offs.length > 0 && rows <= current) return;
   const cap = Math.max(rows, MIN_ROWS);
-  const next = new Float64Array(cap + 2);
-  for (let d = 1; d <= cap + 1; d++) next[d] = next[d - 1] + d;
   // The search is quadratic in memory: refuse an edit distance whose table cannot be
-  // addressed in 31 bits instead of wrapping an index and answering wrong.
-  if (next[cap + 1] > 2147483647) {
-    // Too large for the flat table: hand the case to the reference implementation that
-    // ships in reference/, so the answer stays identical instead of being refused.
-    throw new TooLarge(String(rows));
-  }
-  const data = new Int32Array(next[cap + 1]);
+  // addressed in 31 bits instead of wrapping an index and answering wrong. Too large
+  // for the flat table: hand the case to the reference implementation in reference/,
+  // so the answer stays identical instead of being refused.
+  if (cap > MAX_ROWS) throw new TooLarge(String(rows));
+  const next = new Int32Array(cap + 2);
+  for (let d = 1; d <= cap + 1; d++) next[d] = next[d - 1] + d;
+  const data = new Uint16Array(next[cap + 1]);
   data.set(flat.subarray(0, Math.min(flat.length, data.length)));
   flat = data;
   offs = next;
@@ -107,6 +110,9 @@ function editRuns(am, bm, oldLen, newLen, count, runs) {
     if (oldLen > 0) runs.push(DELETE, oldLen);
     return;
   }
+  // Rows hold x + 1 in 16 bits, so the old text must fit: an old text past 65534 lines would
+  // overflow a row entry. Answer it with the reference instead — same bytes, just slower.
+  if (oldLen > MAX_LINES) throw new TooLarge(String(oldLen));
   const lastX = oldLen - 1;
   const lastY = newLen - 1;
   const maxEdit = oldLen + newLen;
@@ -114,7 +120,7 @@ function editRuns(am, bm, oldLen, newLen, count, runs) {
   reserveRows(Math.min(maxEdit, Math.max(MIN_ROWS, (oldLen + newLen) >> 3)));
   let lastD = -1;
   let lastJ = -1;
-  flat[0] = -1;
+  flat[0] = 0;
   for (let d = 1; d <= maxEdit; d++) {
     if (d > offs.length - 2) reserveRows(Math.min(maxEdit, d * 2));
     const pOff = offs[d - 1];
@@ -122,14 +128,14 @@ function editRuns(am, bm, oldLen, newLen, count, runs) {
     // j = 0: only an insertion from the previous row's first diagonal.
     {
       const ad = flat[pOff];
-      if (ad !== ABSENT && ad + d < newLen) {
-        let x = ad;
+      if (ad !== ABSENT && ad + d <= newLen) {
+        let x = ad - 1;
         let y = x + d;
         while (am[x + 1] === bm[y + 1]) {
           x++;
           y++;
         }
-        flat[rOff] = x;
+        flat[rOff] = x + 1;
         if (x === lastX && y === lastY) {
           lastD = d;
           lastJ = 0;
@@ -139,14 +145,14 @@ function editRuns(am, bm, oldLen, newLen, count, runs) {
     // j = d: only a deletion from the previous row's last diagonal.
     {
       const rm = flat[pOff + d - 1];
-      if (rm !== ABSENT && rm < lastX) {
-        let x = rm + 1;
+      if (rm !== ABSENT && rm <= lastX) {
+        let x = rm;
         let y = x - d;
         while (am[x + 1] === bm[y + 1]) {
           x++;
           y++;
         }
-        flat[rOff + d] = x;
+        flat[rOff + d] = x + 1;
         if (lastD < 0 && x === lastX && y === lastY) {
           lastD = d;
           lastJ = d;
@@ -155,39 +161,42 @@ function editRuns(am, bm, oldLen, newLen, count, runs) {
     }
     if (lastD >= 0) break;
     // The interior: the previous row's entries, the further into am the better, a deletion on a tie.
+    let rmS = flat[pOff];
     for (let j = 1; j < d; j++) {
-      const rm = flat[pOff + j - 1];
-      const ad = flat[pOff + j];
+      const adS = flat[pOff + j];
       const k = 2 * j - d;
       let x;
-      if (rm === ABSENT) {
-        if (ad === ABSENT || ad - k >= newLen) {
+      if (rmS === ABSENT) {
+        if (adS === ABSENT || adS - k > newLen) {
           flat[rOff + j] = ABSENT;
+          rmS = adS;
           continue;
         }
-        x = ad;
-      } else if (rm >= lastX) {
-        if (ad === ABSENT || ad - k >= newLen) {
+        x = adS - 1;
+      } else if (rmS > lastX) {
+        if (adS === ABSENT || adS - k > newLen) {
           flat[rOff + j] = ABSENT;
+          rmS = adS;
           continue;
         }
-        x = ad;
-      } else if (ad === ABSENT || ad - k >= newLen) {
-        x = rm + 1;
+        x = adS - 1;
+      } else if (adS === ABSENT || adS - k > newLen) {
+        x = rmS;
       } else {
-        x = rm + 1 >= ad ? rm + 1 : ad;
+        x = rmS >= adS ? rmS : adS - 1;
       }
       let y = x - k;
       while (am[x + 1] === bm[y + 1]) {
         x++;
         y++;
       }
-      flat[rOff + j] = x;
+      flat[rOff + j] = x + 1;
       if (x === lastX && y === lastY) {
         lastD = d;
         lastJ = j;
         break;
       }
+      rmS = adS;
     }
     if (lastD >= 0) break;
   }
@@ -196,16 +205,18 @@ function editRuns(am, bm, oldLen, newLen, count, runs) {
   const rc = [];
   let d = lastD;
   let j = lastJ;
-  let x = flat[offs[d] + j];
+  let x = flat[offs[d] + j] - 1;
   while (d > 0) {
     const k = 2 * j - d;
     const pOff = offs[d - 1];
-    const rm = j > 0 ? flat[pOff + j - 1] : ABSENT;
-    const ad = j < d ? flat[pOff + j] : ABSENT;
-    const canRemove = rm !== ABSENT && rm < lastX;
-    const canAdd = ad !== ABSENT && ad - k < newLen;
-    const byDeletion = canRemove ? rm + 1 : ABSENT;
-    const byInsertion = canAdd ? ad : ABSENT;
+    const rmS = j > 0 ? flat[pOff + j - 1] : ABSENT;
+    const adS = j < d ? flat[pOff + j] : ABSENT;
+    const canRemove = rmS !== ABSENT && rmS <= lastX;
+    const canAdd = adS !== ABSENT && adS - k <= newLen;
+    // -2 keeps an unusable side below every real position (the start is -1), so the deletion
+    // still wins a genuine tie but never beats a valid insertion.
+    const byDeletion = canRemove ? rmS : -2;
+    const byInsertion = canAdd ? adS - 1 : -2;
     const byRemove = byDeletion >= byInsertion;
     const snake = x - (byRemove ? byDeletion : byInsertion);
     if (snake > 0) {
@@ -215,12 +226,12 @@ function editRuns(am, bm, oldLen, newLen, count, runs) {
     if (byRemove) {
       rk.push(DELETE);
       rc.push(1);
-      x = rm;
+      x = rmS - 1;
       j -= 1;
     } else {
       rk.push(INSERT);
       rc.push(1);
-      x = ad;
+      x = adS - 1;
     }
     d -= 1;
   }
